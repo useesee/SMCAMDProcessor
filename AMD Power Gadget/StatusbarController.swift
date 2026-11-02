@@ -17,20 +17,47 @@ import QuartzCore
 /// Tweak these constants to adjust menu-bar positions and spacing.
 // BEGIN statusbar-fan-memory patch (2026-10-22)
 // BEGIN statusbar-cpu-gpu-tooltip patch (2026-10-29)
+// BEGIN statusbar-cpu-load-gauge patch (2026-10-30)
 /// All menu-bar geometry and thresholds are centralized here.
 private enum StatusbarLayout {
     static let fanX: CGFloat = 0
-    static let fanSize: CGFloat = 18
+    static let fanSize: CGFloat = 20
     static var frequencyValueX: CGFloat = 20
     // 功率在上、温度在下；两行复用 CPU 频率紧凑字形。
-    static let powerTemperatureX: CGFloat = 36
-    static let powerTemperatureValueWidth: CGFloat = 26
+    static var powerTemperatureX: CGFloat { loadIndicatorX + loadIndicatorSize + 2 }
+    static let powerTemperatureValueWidth: CGFloat = 16
     static let labelWidth: CGFloat = 8
-    static let labelOriginY: CGFloat = -4
-    static let metricValueOffsetX: CGFloat = 7
-    static let valueOriginY: CGFloat = 2.5
-    static let frequencyTopY: CGFloat = 9
-    static let frequencyBottomY: CGFloat = -1
+    static let labelOriginY: CGFloat = -3.5
+    static let metricValueOffsetX: CGFloat = 6
+    static let valueOriginY: CGFloat = 2.2
+    static let upperValueY: CGFloat = 9
+    static let lowerValueY: CGFloat = -1
+    // Load 图放在 CPU 频率数值右侧；频率宽度是集中管理的布局预留值。
+    static let frequencyValueWidth: CGFloat = 20
+    static let loadIndicatorSize: CGFloat = 20
+    static let loadFrequencyGap: CGFloat = 4
+    static var loadIndicatorX: CGFloat { frequencyValueX + frequencyValueWidth + loadFrequencyGap }
+    static let loadRingWidth: CGFloat = 1.4
+    static let loadRingGap: CGFloat = 1.0
+    static let loadOuterRingRadius: CGFloat = 9.8
+    // 水位圆描边与 5 分钟内环的实际绘制边缘保持 1pt 间距。
+    static let loadWaterRingGap: CGFloat = 1.0
+    static let loadWaterOutlineWidth: CGFloat = 0.5
+    static var loadWaterInset: CGFloat {
+        let innerRingCenterRadius = loadOuterRingRadius - loadRingWidth - loadRingGap
+        let innerRingInnerEdge = innerRingCenterRadius - loadRingWidth / 2
+        // 描边向外扩展半个线宽，因此半径计算时扣除半个描边宽度。
+        let waterRadius = innerRingInnerEdge - loadWaterRingGap - loadWaterOutlineWidth / 2
+        return (loadIndicatorSize - waterRadius * 2) / 2
+    }
+    static let loadMaximum: Double = 16.0
+    static let loadThreshold: Double = 8.0
+    static let loadTooltipWidth: CGFloat = 128
+    static let loadTooltipFontSize: CGFloat = 12
+    static let loadTooltipRowHeight: CGFloat = 18
+    static let loadTooltipLabelSize: CGFloat = 60
+    static let loadTooltipValueSize: CGFloat = 60
+    static let loadTooltipMargin: CGFloat = 8
     static let memoryPieSize: CGFloat = 16
     static let memoryPiePopWidth: CGFloat = 128
     static let memoryPiePopHigh: CGFloat = 128
@@ -55,12 +82,12 @@ private enum StatusbarLayout {
     static let cpuPieRingWidth: CGFloat = 1.5
     static let cpuPieToValueGap: CGFloat = 4
     static var memoryValueX: CGFloat {
-        memoryPieX + memoryPieSize + memoryPieToValueGap
+        memoryPieX + memoryPieSize + memoryPieToValueGap - 1
     }
-    static let memoryValueWidth: CGFloat = 28
-    static var cpuPieX: CGFloat { memoryValueX + memoryValueWidth + 6 }
+    static let memoryValueWidth: CGFloat = 22
+    static var cpuPieX: CGFloat { memoryValueX + memoryValueWidth + 9 }
     static var cpuValueX: CGFloat { cpuPieX + cpuPieSize + cpuPieToValueGap }
-    static let cpuValueWidth: CGFloat = 30
+    static let cpuValueWidth: CGFloat = 18
     static var itemWidth: CGFloat { cpuValueX + cpuValueWidth + 2 }
     static let frequencyThreshold: Float = 3.2
     static let cpuUsageThreshold: Double = 50.0
@@ -432,14 +459,19 @@ private struct CPUSnapshot {
     let systemPercent: Double
     let userPercent: Double
     let idlePercent: Double
+    let nicePercent: Double
     let gpuPercent: Double?
     let load1: Double
     let load5: Double
     let load15: Double
+    /// 中央水位直接使用 1 分钟系统 Load。
+    /// 驱动 selector 6 返回的物理核心忙碌比例，换算成百分比；nil 表示该核心本次不可读。
+    let perCoreUsagePercent: [Double?]
 
     static let zero = CPUSnapshot(
-        systemPercent: 0, userPercent: 0, idlePercent: 100,
-        gpuPercent: nil, load1: 0, load5: 0, load15: 0
+        systemPercent: 0, userPercent: 0, idlePercent: 100, nicePercent: 0,
+        gpuPercent: nil, load1: 0, load5: 0, load15: 0,
+        perCoreUsagePercent: []
     )
 }
 
@@ -489,6 +521,30 @@ private enum CPUUsageSampler {
             return getloadavg(base, 3)
         }
 
+        let validLoadCount = max(0, min(3, Int(averageCount)))
+        let sanitizedLoads: [Double?] = (0..<3).map { index in
+            guard index < validLoadCount else { return nil }
+            let value = averages[index]
+            return value.isFinite && value >= 0 ? value : nil
+        }
+        let load1 = sanitizedLoads[0] ?? 0
+        let load5 = sanitizedLoads[1] ?? 0
+        let load15 = sanitizedLoads[2] ?? 0
+        // 不再计算三段 Load 的平均值；中央水位直接使用 load1。
+
+        // selector 6 是项目现有驱动接口：每个物理核心返回 0...1 的平均忙碌比例。
+        // 直接调用同一 selector，避免 getLoadIndex() 在驱动返回空数组时的闭区间切片风险。
+        // 本调用每个状态栏采样周期只执行一次，不启用额外 Timer 或 shell 进程。
+        let model = ProcessorModel.shared
+        let coreCount = max(0, model.getNumOfCore())
+        let rawCoreLoads = coreCount > 0 ? model.kernelGetFloats(count: coreCount, selector: 6) : []
+        let perCoreUsage: [Double?] = (0..<coreCount).map { index in
+            guard index < rawCoreLoads.count else { return nil }
+            let raw = Double(rawCoreLoads[index])
+            guard raw.isFinite, raw >= 0 else { return nil }
+            return min(100.0, max(0.0, raw * 100.0))
+        }
+
         var info = host_cpu_load_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size
@@ -502,40 +558,41 @@ private enum CPUUsageSampler {
         }
         guard result == KERN_SUCCESS else {
             return CPUSnapshot(
-                systemPercent: 0, userPercent: 0, idlePercent: 100, gpuPercent: gpu,
-                load1: averageCount > 0 ? averages[0] : 0,
-                load5: averageCount > 1 ? averages[1] : 0,
-                load15: averageCount > 2 ? averages[2] : 0
+                systemPercent: 0, userPercent: 0, idlePercent: 100, nicePercent: 0,
+                gpuPercent: gpu, load1: load1, load5: load5, load15: load15,
+                perCoreUsagePercent: perCoreUsage
             )
         }
 
-        // cpu_ticks order is USER, SYSTEM, IDLE, NICE in mach/host_info.h.
+        // host_cpu_load_info_data_t 的顺序：USER、SYSTEM、IDLE、NICE。
         let current = [info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3]
-        let percentages: (Double, Double, Double)
+        var systemPercent = 0.0
+        var userPercent = 0.0
+        var idlePercent = 100.0
+        var nicePercent = 0.0
         if let previous = previousTicks, previous.count == current.count {
             let deltas = zip(previous, current).map { Double($1 &- $0) }
             let total = deltas.reduce(0, +)
             if total > 0 {
-                let user = (deltas[0] + deltas[3]) / total * 100.0
-                let system = deltas[1] / total * 100.0
-                let idle = deltas[2] / total * 100.0
-                percentages = (system, user, idle)
-            } else {
-                percentages = (0, 0, 100)
+                systemPercent = deltas[1] / total * 100.0
+                nicePercent = deltas[3] / total * 100.0
+                // 保持现有 CPU 饼图口径：User 扇区继续包含 Nice。
+                userPercent = (deltas[0] + deltas[3]) / total * 100.0
+                idlePercent = deltas[2] / total * 100.0
             }
-        } else {
-            percentages = (0, 0, 100)
         }
         previousTicks = current
 
         return CPUSnapshot(
-            systemPercent: percentages.0,
-            userPercent: percentages.1,
-            idlePercent: percentages.2,
+            systemPercent: systemPercent,
+            userPercent: userPercent,
+            idlePercent: idlePercent,
+            nicePercent: nicePercent,
             gpuPercent: gpu,
-            load1: averageCount > 0 ? averages[0] : 0,
-            load5: averageCount > 1 ? averages[1] : 0,
-            load15: averageCount > 2 ? averages[2] : 0
+            load1: load1,
+            load5: load5,
+            load15: load15,
+            perCoreUsagePercent: perCoreUsage
         )
     }
 }
@@ -680,10 +737,123 @@ private final class CPUTooltipViewController: NSViewController {
     }
 }
 
+
+private final class LoadTooltipViewController: NSViewController {
+    private var labelFields: [NSTextField] = []
+    private var valueFields: [NSTextField] = []
+    private var coreCount = -1
+
+    override func loadView() {
+        rebuildRows(coreCount: max(0, ProcessorModel.shared.getNumOfCore()))
+    }
+
+    private func rebuildRows(coreCount newCoreCount: Int) {
+        coreCount = max(0, newCoreCount)
+        labelFields.removeAll(keepingCapacity: true)
+        valueFields.removeAll(keepingCapacity: true)
+
+        let rowCount = 4 + coreCount
+        let height = CGFloat(rowCount) * StatusbarLayout.loadTooltipRowHeight
+            + StatusbarLayout.loadTooltipMargin * 2
+        let content = NSView(frame: NSRect(
+            x: 0, y: 0,
+            width: StatusbarLayout.loadTooltipWidth,
+            height: height
+        ))
+
+        for index in 0..<rowCount {
+            let y = height - StatusbarLayout.loadTooltipMargin
+                - CGFloat(index + 1) * StatusbarLayout.loadTooltipRowHeight
+            let dot = MemoryColorDotView(frame: NSRect(x: 8, y: y + 4, width: 8, height: 8))
+            dot.color = NSColor.labelColor
+            content.addSubview(dot)
+
+            let label = NSTextField(labelWithString: "")
+            label.frame = NSRect(x: 18, y: y, width: StatusbarLayout.loadTooltipLabelSize, height: 16)
+            label.font = NSFont.systemFont(ofSize: StatusbarLayout.loadTooltipFontSize, weight: .regular)
+            label.textColor = NSColor.labelColor
+            label.alignment = .left
+            label.lineBreakMode = .byTruncatingTail
+            content.addSubview(label)
+            labelFields.append(label)
+
+            let value = NSTextField(labelWithString: "--")
+            value.frame = NSRect(x: 60, y: y, width: StatusbarLayout.loadTooltipValueSize, height: 16)
+            value.font = NSFont.systemFont(ofSize: StatusbarLayout.loadTooltipFontSize, weight: .regular)
+            value.textColor = NSColor.labelColor
+            value.alignment = .right
+            value.lineBreakMode = .byTruncatingTail
+            content.addSubview(value)
+            valueFields.append(value)
+        }
+        view = content
+    }
+
+    func update(snapshot: CPUSnapshot) {
+        _ = self.view
+        if coreCount != snapshot.perCoreUsagePercent.count {
+            rebuildRows(coreCount: snapshot.perCoreUsagePercent.count)
+        }
+
+        // 12pt 字体、128pt 总宽度；Load 保留一位小数，利用率取整数。
+        // 15/5 分钟圆点复用 memoryPressureRingColor；1 分钟圆点复用 wiredColor。
+        var rows: [(String, String, NSColor)] = [
+            ("Load 15：", String(format: "%.1f", snapshot.load15), StatusbarLayout.memoryPressureRingColor),
+            ("Load  5：", String(format: "%.1f", snapshot.load5), StatusbarLayout.memoryPressureRingColor),
+            ("Load  1：", String(format: "%.1f", snapshot.load1), StatusbarLayout.wiredColor),
+            ("Nice率：", String(format: "%.0f%%", snapshot.nicePercent), NSColor.labelColor)
+        ]
+        for (index, usage) in snapshot.perCoreUsagePercent.enumerated() {
+            let text = usage.map { String(format: "%.0f%%", $0) } ?? "--%"
+            rows.append(("核心 \(index + 1)：", text, NSColor.labelColor))
+        }
+
+        let dots = view.subviews.compactMap { $0 as? MemoryColorDotView }
+        for index in 0..<min(rows.count, min(labelFields.count, valueFields.count)) {
+            if labelFields[index].stringValue != rows[index].0 {
+                labelFields[index].stringValue = rows[index].0
+            }
+            if valueFields[index].stringValue != rows[index].1 {
+                valueFields[index].stringValue = rows[index].1
+            }
+            if index < dots.count { dots[index].color = rows[index].2 }
+        }
+    }
+}
 // END statusbar-fan-memory patch (2026-10-22)
 
 
 fileprivate class StatusbarView: NSView {
+
+    // BEGIN secondary-display-dim patch (2026-10-30)
+    // NSStatusItem.view owns mouse handling; keep the decorative fan subview
+    // from intercepting clicks intended for this full-width status item.
+    var onLeftMouseUp: (() -> Void)?
+    var onRightMouseUp: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = superview.map { convert(point, from: $0) } ?? point
+        return bounds.contains(localPoint) ? self : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(localPoint) else { return }
+        onLeftMouseUp?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {}
+
+    override func rightMouseUp(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(localPoint) else { return }
+        onRightMouseUp?()
+    }
+    // END secondary-display-dim patch (2026-10-30)
     var meanFreq: Float = 0
     var maxFreq: Float = 0
     var temp: Float = 0
@@ -703,7 +873,10 @@ fileprivate class StatusbarView: NSView {
     private var cpuPopover: NSPopover?
     private var cpuTooltipController: CPUTooltipViewController?
     private var cpuTrackingArea: NSTrackingArea?
-    private enum TooltipKind: Equatable { case memory, cpu }
+    private var loadPopover: NSPopover?
+    private var loadTooltipController: LoadTooltipViewController?
+    private var loadTrackingArea: NSTrackingArea?
+    private enum TooltipKind: Equatable { case memory, cpu, load }
     private var activeTooltipKind: TooltipKind?
     private var activeTooltipPopover: NSPopover?
     private var tooltipPositionTimer: Timer?
@@ -726,7 +899,7 @@ fileprivate class StatusbarView: NSView {
             .foregroundColor: NSColor.labelColor
         ]
         compactValue = [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
             .foregroundColor: NSColor.labelColor
         ]
         normalLabel = [
@@ -758,6 +931,15 @@ fileprivate class StatusbarView: NSView {
         self.cpuTooltipController = cpuController
         self.cpuPopover = cpuPopover
         cpuController.update(snapshot: cpuSnapshot)
+
+
+        let loadController = LoadTooltipViewController(nibName: nil, bundle: nil)
+        let loadPopover = NSPopover()
+        loadPopover.behavior = .transient
+        loadPopover.contentViewController = loadController
+        self.loadTooltipController = loadController
+        self.loadPopover = loadPopover
+        loadPopover.contentSize = loadController.view.frame.size
     }
 
     override func layout() {
@@ -771,12 +953,14 @@ fileprivate class StatusbarView: NSView {
         fanIndicatorView?.needsLayout = true
         refreshMemoryTrackingArea()
         refreshCPUTrackingArea()
+        refreshLoadTrackingArea()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         refreshMemoryTrackingArea()
         refreshCPUTrackingArea()
+        refreshLoadTrackingArea()
     }
 
     private var memoryPieRect: NSRect {
@@ -794,6 +978,15 @@ fileprivate class StatusbarView: NSView {
             y: max(0, (bounds.height - StatusbarLayout.cpuPieSize) / 2.0),
             width: StatusbarLayout.cpuPieSize,
             height: StatusbarLayout.cpuPieSize
+        )
+    }
+
+    private var loadIndicatorRect: NSRect {
+        NSRect(
+            x: StatusbarLayout.loadIndicatorX,
+            y: max(0, (bounds.height - StatusbarLayout.loadIndicatorSize) / 2.0),
+            width: StatusbarLayout.loadIndicatorSize,
+            height: StatusbarLayout.loadIndicatorSize
         )
     }
 
@@ -829,6 +1022,22 @@ fileprivate class StatusbarView: NSView {
         addTrackingArea(area)
     }
 
+    private func refreshLoadTrackingArea() {
+        if let oldArea = loadTrackingArea {
+            removeTrackingArea(oldArea)
+            loadTrackingArea = nil
+        }
+        guard bounds.height >= StatusbarLayout.loadIndicatorSize else { return }
+        let area = NSTrackingArea(
+            rect: loadIndicatorRect.insetBy(dx: -2, dy: -2),
+            options: [.mouseEnteredAndExited, .activeAlways],
+            owner: self,
+            userInfo: nil
+        )
+        loadTrackingArea = area
+        addTrackingArea(area)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         if let area = memoryTrackingArea, event.trackingArea === area {
             memoryTooltipController?.update(snapshot: memorySnapshot)
@@ -838,6 +1047,15 @@ fileprivate class StatusbarView: NSView {
         if let area = cpuTrackingArea, event.trackingArea === area {
             cpuTooltipController?.update(snapshot: cpuSnapshot)
             showTooltip(kind: .cpu)
+            return
+        }
+
+        if let area = loadTrackingArea, event.trackingArea === area {
+            loadTooltipController?.update(snapshot: cpuSnapshot)
+            if let controller = loadTooltipController, let popover = loadPopover {
+                popover.contentSize = controller.view.frame.size
+            }
+            showTooltip(kind: .load)
             return
         }
         super.mouseEntered(with: event)
@@ -861,6 +1079,10 @@ fileprivate class StatusbarView: NSView {
             guard let popover = cpuPopover else { return }
             targetPopover = popover
             anchorRect = cpuPieRect
+        case .load:
+            guard let popover = loadPopover else { return }
+            targetPopover = popover
+            anchorRect = loadIndicatorRect
         }
 
         if let current = activeTooltipPopover, current !== targetPopover, current.isShown {
@@ -892,7 +1114,12 @@ fileprivate class StatusbarView: NSView {
             return
         }
         guard let window = self.window, let kind = activeTooltipKind else { return }
-        let anchorRect = (kind == .memory) ? memoryPieRect : cpuPieRect
+        let anchorRect: NSRect
+        switch kind {
+        case .memory: anchorRect = memoryPieRect
+        case .cpu: anchorRect = cpuPieRect
+        case .load: anchorRect = loadIndicatorRect
+        }
         let anchorInWindow = convert(anchorRect, to: nil)
         let anchorOnScreen = window.convertToScreen(anchorInWindow).insetBy(dx: -4, dy: -4)
         let mouse = NSEvent.mouseLocation
@@ -923,6 +1150,7 @@ fileprivate class StatusbarView: NSView {
     func closeMemoryTooltip() {
         if let popover = memoryPopover, popover.isShown { popover.performClose(nil) }
         if let popover = cpuPopover, popover.isShown { popover.performClose(nil) }
+        if let popover = loadPopover, popover.isShown { popover.performClose(nil) }
         stopTooltipPositionMonitor()
     }
 
@@ -938,6 +1166,16 @@ fileprivate class StatusbarView: NSView {
         }
         cpuSnapshot = cpu
         cpuTooltipController?.update(snapshot: cpu)
+        // 隐藏状态不重复刷新 tooltip 子视图；仅在 Popover 显示期间更新行值/尺寸。
+        if loadPopover?.isShown == true {
+            loadTooltipController?.update(snapshot: cpu)
+            if let controller = loadTooltipController, let popover = loadPopover {
+                let desiredSize = controller.view.frame.size
+                if popover.contentSize != desiredSize {
+                    popover.contentSize = desiredSize
+                }
+            }
+        }
 
         if let previous = previousFanTemperature {
             if previous != temperature {
@@ -969,6 +1207,8 @@ fileprivate class StatusbarView: NSView {
             downColor: averageFrequencyGHz > StatusbarLayout.frequencyThreshold ? StatusbarLayout.highlightColor : .labelColor
         )
 
+        drawLoadIndicator()
+
         drawDoubleCompactValue(
             up: "\(Int(round(pwr)))ᵂ",
             down: "\(Int(round(temp)))º",
@@ -983,6 +1223,83 @@ fileprivate class StatusbarView: NSView {
         drawMemoryValues()
         drawCPUPie()
         drawCPUValues()
+    }
+
+    private func drawLoadIndicator() {
+        let rect = loadIndicatorRect
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let outerRadius = StatusbarLayout.loadOuterRingRadius
+        let ringStep = StatusbarLayout.loadRingWidth + StatusbarLayout.loadRingGap
+        let ringValues: [(Double, CGFloat)] = [
+            (cpuSnapshot.load15, outerRadius),
+            (cpuSnapshot.load5, outerRadius - ringStep)
+        ]
+
+        for (value, radius) in ringValues {
+            let ring = NSBezierPath(ovalIn: NSRect(
+                x: center.x - radius, y: center.y - radius,
+                width: radius * 2.0, height: radius * 2.0
+            ))
+            ring.lineWidth = StatusbarLayout.loadRingWidth
+            StatusbarLayout.memoryPressureTrackColor.setStroke()
+            ring.stroke()
+
+            let bounded = min(StatusbarLayout.loadMaximum, max(0.0, value))
+            let progress = bounded / StatusbarLayout.loadMaximum
+            if progress > 0 {
+                let arc = NSBezierPath()
+                arc.lineWidth = StatusbarLayout.loadRingWidth
+                arc.lineCapStyle = .round
+                arc.appendArc(
+                    withCenter: center,
+                    radius: radius,
+                    startAngle: 90,
+                    endAngle: CGFloat(90.0 - 360.0 * progress),
+                    clockwise: true
+                )
+                let color = value > StatusbarLayout.loadThreshold
+                    ? StatusbarLayout.highlightColor
+                    : StatusbarLayout.memoryPressureRingColor
+                color.setStroke()
+                arc.stroke()
+            }
+        }
+
+        // 中央水位直接使用 1 分钟系统 Load。
+        // 空余区域保持透明，不能先填满整个圆。
+        // 水位圆描边与 5 分钟内环的实际绘制边缘净距为 1pt。
+        let waterRect = rect.insetBy(dx: StatusbarLayout.loadWaterInset, dy: StatusbarLayout.loadWaterInset)
+        let waterCircle = NSBezierPath(ovalIn: waterRect)
+
+        let waterValue = min(StatusbarLayout.loadMaximum, max(0.0, cpuSnapshot.load1))
+        let waterRatio = waterValue / StatusbarLayout.loadMaximum
+        if waterRatio > 0 {
+            NSGraphicsContext.saveGraphicsState()
+            // 先裁剪为圆形容器，再只填充与 Load 比例相等的底部矩形。
+            waterCircle.addClip()
+            let waterFillHeight = waterRect.height * CGFloat(waterRatio)
+            // 默认 NSView 坐标系 minY 为底部；flipped 坐标系 maxY 为底部。
+            let waterFillY = self.isFlipped
+                ? waterRect.maxY - waterFillHeight
+                : waterRect.minY
+            let waterFillRect = NSRect(
+                x: waterRect.minX,
+                y: waterFillY,
+                width: waterRect.width,
+                height: waterFillHeight
+            )
+            let waterColor = cpuSnapshot.load1 > StatusbarLayout.loadThreshold
+                ? StatusbarLayout.highlightColor
+                : StatusbarLayout.wiredColor
+            waterColor.setFill()
+            NSBezierPath(rect: waterFillRect).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        // 仅描边容器，不填充整个圆形背景；因此可见填充面积严格随 load1 / 16 变化。
+        waterCircle.lineWidth = StatusbarLayout.loadWaterOutlineWidth
+        StatusbarLayout.memoryPressureTrackColor.setStroke()
+        waterCircle.stroke()
     }
 
     private func drawMemoryPie() {
@@ -1055,13 +1372,13 @@ fileprivate class StatusbarView: NSView {
     private func drawMemoryValues() {
         var attributes = compactValue ?? [:]
         attributes[.foregroundColor] = NSColor.labelColor
-        let available = String(format: "%.1fG", memorySnapshot.availableGB)
-        let used = String(format: "%.1fG", memorySnapshot.usedGB)
+        let available = String(format: "%.1fᴳ", memorySnapshot.availableGB)
+        let used = String(format: "%.1fᴳ", memorySnapshot.usedGB)
         drawRightAlignedValue(available, x: StatusbarLayout.memoryValueX,
-                              y: StatusbarLayout.frequencyTopY,
+                              y: StatusbarLayout.upperValueY,
                               width: StatusbarLayout.memoryValueWidth, attributes: attributes)
         drawRightAlignedValue(used, x: StatusbarLayout.memoryValueX,
-                              y: StatusbarLayout.frequencyBottomY,
+                              y: StatusbarLayout.lowerValueY,
                               width: StatusbarLayout.memoryValueWidth, attributes: attributes)
     }
 
@@ -1138,18 +1455,18 @@ fileprivate class StatusbarView: NSView {
         var systemAttributes = attributes
         systemAttributes[.foregroundColor] = systemColor
         drawRightAlignedValue(
-            String(format: "%.1f%%", cpuSnapshot.systemPercent),
+            String(format: "%.1f⁺", cpuSnapshot.systemPercent),
             x: StatusbarLayout.cpuValueX,
-            y: StatusbarLayout.frequencyTopY,
+            y: StatusbarLayout.upperValueY,
             width: StatusbarLayout.cpuValueWidth,
             attributes: systemAttributes
         )
         var userAttributes = attributes
         userAttributes[.foregroundColor] = userColor
         drawRightAlignedValue(
-            String(format: "%.1f%%", cpuSnapshot.userPercent),
+            String(format: "%.1f⁺", cpuSnapshot.userPercent),
             x: StatusbarLayout.cpuValueX,
-            y: StatusbarLayout.frequencyBottomY,
+            y: StatusbarLayout.lowerValueY,
             width: StatusbarLayout.cpuValueWidth,
             attributes: userAttributes
         )
@@ -1184,16 +1501,16 @@ fileprivate class StatusbarView: NSView {
         var lowerAttributes = compactValue ?? [:]
         lowerAttributes[.foregroundColor] = downColor
         if rightAligned {
-            drawRightAlignedValue(up, x: x, y: StatusbarLayout.frequencyTopY,
+            drawRightAlignedValue(up, x: x, y: StatusbarLayout.upperValueY,
                                   width: valueWidth, attributes: upperAttributes)
-            drawRightAlignedValue(down, x: x, y: StatusbarLayout.frequencyBottomY,
+            drawRightAlignedValue(down, x: x, y: StatusbarLayout.lowerValueY,
                                   width: valueWidth, attributes: lowerAttributes)
         } else {
             NSAttributedString(string: up, attributes: upperAttributes).draw(
-                at: NSPoint(x: x, y: StatusbarLayout.frequencyTopY)
+                at: NSPoint(x: x, y: StatusbarLayout.upperValueY)
             )
             NSAttributedString(string: down, attributes: lowerAttributes).draw(
-                at: NSPoint(x: x, y: StatusbarLayout.frequencyBottomY)
+                at: NSPoint(x: x, y: StatusbarLayout.lowerValueY)
             )
         }
     }
@@ -1237,15 +1554,27 @@ class StatusbarController {
         view = StatusbarView()
         view.setup()
 
-        statusItem.button?.wantsLayer = true
-        statusItem.button?.addSubview(view)
+        // NSStatusItem.view lets AppKit apply its secondary-display disabled
+        // appearance to the complete custom view. The API is deprecated from
+        // macOS 10.14, but is retained to support the app's macOS 10.13 target.
+        view.onLeftMouseUp = { [weak self] in
+            self?.itemClicked(eventType: .leftMouseUp)
+        }
+        view.onRightMouseUp = { [weak self] in
+            self?.itemClicked(eventType: .rightMouseUp)
+        }
 
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(itemClicked)
-        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // Keep the custom drawing and the animated fan in one layer-backed tree.
+        view.wantsLayer = true
 
         statusItem.length = StatusbarLayout.itemWidth
-        view.frame = statusItem.button!.bounds
+        view.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: StatusbarLayout.itemWidth,
+            height: NSStatusBar.system.thickness
+        )
+        statusItem.view = view
 
         addMenuItems()
 
@@ -1295,8 +1624,8 @@ class StatusbarController {
         )
     }
 
-    @objc func itemClicked() {
-        switch NSApp.currentEvent?.type {
+    func itemClicked(eventType: NSEvent.EventType) {
+        switch eventType {
         case .leftMouseUp:
             NSApp.activate(ignoringOtherApps: true)
             ViewController.launch(forceFocus: true)
