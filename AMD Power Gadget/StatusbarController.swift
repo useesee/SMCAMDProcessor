@@ -22,7 +22,7 @@ import QuartzCore
 private enum StatusbarLayout {
     static let fanX: CGFloat = 0
     static let fanSize: CGFloat = 20
-    static var frequencyValueX: CGFloat = 20
+    static var frequencyValueX: CGFloat = 21
     // 功率在上、温度在下；两行复用 CPU 频率紧凑字形。
     static var powerTemperatureX: CGFloat { loadIndicatorX + loadIndicatorSize + 2 }
     static let powerTemperatureValueWidth: CGFloat = 16
