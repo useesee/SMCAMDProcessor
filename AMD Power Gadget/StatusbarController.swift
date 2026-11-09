@@ -21,25 +21,25 @@ import QuartzCore
 /// All menu-bar geometry and thresholds are centralized here.
 private enum StatusbarLayout {
     static let fanX: CGFloat = 0
-    static let fanSize: CGFloat = 20
-    static var frequencyValueX: CGFloat = 21
+    static let fanSize: CGFloat = 19.8
+    static var frequencyValueX: CGFloat = 20.8
     // 功率在上、温度在下；两行复用 CPU 频率紧凑字形。
-    static var powerTemperatureX: CGFloat { loadIndicatorX + loadIndicatorSize + 2 }
+    static var powerTemperatureX: CGFloat { loadIndicatorX + loadIndicatorSize + 1.8 }
     static let powerTemperatureValueWidth: CGFloat = 16
     static let labelWidth: CGFloat = 8
     static let labelOriginY: CGFloat = -3.5
     static let metricValueOffsetX: CGFloat = 6
     static let valueOriginY: CGFloat = 2.2
-    static let upperValueY: CGFloat = 9
+    static let upperValueY: CGFloat = 9.8
     static let lowerValueY: CGFloat = -1
     // Load 图放在 CPU 频率数值右侧；频率宽度是集中管理的布局预留值。
     static let frequencyValueWidth: CGFloat = 20
     static let loadIndicatorSize: CGFloat = 20
-    static let loadFrequencyGap: CGFloat = 4
+    static let loadFrequencyGap: CGFloat = 2.8
     static var loadIndicatorX: CGFloat { frequencyValueX + frequencyValueWidth + loadFrequencyGap }
     static let loadRingWidth: CGFloat = 1.4
     static let loadRingGap: CGFloat = 1.0
-    static let loadOuterRingRadius: CGFloat = 9.8
+    static let loadOuterRingRadius: CGFloat = 9.0
     // 水位圆描边与 5 分钟内环的实际绘制边缘保持 1pt 间距。
     static let loadWaterRingGap: CGFloat = 1.0
     static let loadWaterOutlineWidth: CGFloat = 0.5
@@ -58,7 +58,7 @@ private enum StatusbarLayout {
     static let loadTooltipLabelSize: CGFloat = 60
     static let loadTooltipValueSize: CGFloat = 60
     static let loadTooltipMargin: CGFloat = 8
-    static let memoryPieSize: CGFloat = 16
+    static let memoryPieSize: CGFloat = 15
     static let memoryPiePopWidth: CGFloat = 128
     static let memoryPiePopHigh: CGFloat = 128
     static let memoryPieLabelSize: CGFloat = 60
@@ -73,7 +73,7 @@ private enum StatusbarLayout {
         powerTemperatureX + powerTemperatureValueWidth + 6
     }
     static let memoryPieToValueGap: CGFloat = 4
-    static let cpuPieSize: CGFloat = 16
+    static let cpuPieSize: CGFloat = 15.8
     static let cpuPiePopWidth: CGFloat = 128
     static let cpuPiePopHigh: CGFloat = 108
     static let cpuPieLabelSize: CGFloat = 58
