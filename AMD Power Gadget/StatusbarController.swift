@@ -85,10 +85,10 @@ private enum StatusbarLayout {
         memoryPieX + memoryPieSize + memoryPieToValueGap - 1
     }
     static let memoryValueWidth: CGFloat = 22
-    static var cpuPieX: CGFloat { memoryValueX + memoryValueWidth + 9 }
-    static var cpuValueX: CGFloat { cpuPieX + cpuPieSize + cpuPieToValueGap }
-    static let cpuValueWidth: CGFloat = 18
-    static var itemWidth: CGFloat { cpuValueX + cpuValueWidth + 2 }
+    static var cpuPieX: CGFloat { memoryValueX + memoryValueWidth + 8.8 }
+    static var cpuValueX: CGFloat { cpuPieX + cpuPieSize + cpuPieToValueGap - 1 }
+    static let cpuValueWidth: CGFloat = 20.8
+    static var itemWidth: CGFloat { cpuValueX + cpuValueWidth }
     static let frequencyThreshold: Float = 3.2
     static let cpuUsageThreshold: Double = 50.0
     static let gpuUsageThreshold: Double = 50.0
@@ -107,9 +107,9 @@ private enum StatusbarLayout {
     )
     static let fanNormalColor = NSColor.white
     static let availableColor = NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.45, alpha: 1)
-    static let appMemoryColor = NSColor(calibratedRed: 1, green: 0.6, blue: 0.00, alpha: 1)
+    static let appMemoryColor = NSColor(calibratedRed: 0.98, green: 0.28, blue: 0.55, alpha: 1)
     static let wiredColor = NSColor(calibratedRed: 0.28, green: 0.66, blue: 0.98, alpha: 1)
-    static let compressedColor = NSColor(calibratedRed: 0.98, green: 0.3, blue: 0.55, alpha: 1)
+    static let compressedColor = NSColor(calibratedRed: 1, green: 0.6, blue: 0.00, alpha: 1)
     static let cpuSystemColor = NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 0.88)
     static let cacheMemoryColor = NSColor(calibratedWhite: 0.60, alpha: 1)
 }
@@ -686,10 +686,10 @@ private final class CPUTooltipViewController: NSViewController {
     private let rowLabels = ["系统：", "用户：", "闲置：", "GPU：", "负载"]
     private let rowColors = [
         StatusbarLayout.cpuSystemColor,
-        StatusbarLayout.appMemoryColor,
-        StatusbarLayout.availableColor,
+        StatusbarLayout.wiredColor,
+        StatusbarLayout.cacheMemoryColor,
         StatusbarLayout.memoryPressureDotColor,
-        StatusbarLayout.wiredColor
+        StatusbarLayout.availableColor
     ]
 
     override func loadView() {
@@ -754,7 +754,7 @@ private final class LoadTooltipViewController: NSViewController {
 
         let rowCount = 4 + coreCount
         let height = CGFloat(rowCount) * StatusbarLayout.loadTooltipRowHeight
-            + StatusbarLayout.loadTooltipMargin * 2
+            + StatusbarLayout.loadTooltipMargin
         let content = NSView(frame: NSRect(
             x: 0, y: 0,
             width: StatusbarLayout.loadTooltipWidth,
@@ -764,12 +764,12 @@ private final class LoadTooltipViewController: NSViewController {
         for index in 0..<rowCount {
             let y = height - StatusbarLayout.loadTooltipMargin
                 - CGFloat(index + 1) * StatusbarLayout.loadTooltipRowHeight
-            let dot = MemoryColorDotView(frame: NSRect(x: 8, y: y + 4, width: 8, height: 8))
+            let dot = MemoryColorDotView(frame: NSRect(x: 8, y: y + 8.8, width: 8, height: 8))
             dot.color = NSColor.labelColor
             content.addSubview(dot)
 
             let label = NSTextField(labelWithString: "")
-            label.frame = NSRect(x: 18, y: y, width: StatusbarLayout.loadTooltipLabelSize, height: 16)
+            label.frame = NSRect(x: 18, y: y + 5.8, width: StatusbarLayout.loadTooltipLabelSize, height: 16)
             label.font = NSFont.systemFont(ofSize: StatusbarLayout.loadTooltipFontSize, weight: .regular)
             label.textColor = NSColor.labelColor
             label.alignment = .left
@@ -778,7 +778,7 @@ private final class LoadTooltipViewController: NSViewController {
             labelFields.append(label)
 
             let value = NSTextField(labelWithString: "--")
-            value.frame = NSRect(x: 60, y: y, width: StatusbarLayout.loadTooltipValueSize, height: 16)
+            value.frame = NSRect(x: 60, y: y + 5.8, width: StatusbarLayout.loadTooltipValueSize, height: 16)
             value.font = NSFont.systemFont(ofSize: StatusbarLayout.loadTooltipFontSize, weight: .regular)
             value.textColor = NSColor.labelColor
             value.alignment = .right
@@ -890,7 +890,7 @@ fileprivate class StatusbarView: NSView {
         paragraphStyle.maximumLineHeight = compactLineHeight
 
         compactLabel = [
-            .font: NSFont(name: "Monaco", size: 7)!,
+            .font: NSFont(name: "Menlo", size: 7)!,
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: paragraphStyle
         ]
@@ -1389,8 +1389,8 @@ fileprivate class StatusbarView: NSView {
         let total = max(0.0001, cpuSnapshot.systemPercent + cpuSnapshot.userPercent + cpuSnapshot.idlePercent)
         let pieces: [(Double, NSColor)] = [
             (cpuSnapshot.systemPercent, StatusbarLayout.cpuSystemColor),
-            (cpuSnapshot.userPercent, StatusbarLayout.appMemoryColor),
-            (cpuSnapshot.idlePercent, StatusbarLayout.availableColor)
+            (cpuSnapshot.userPercent, StatusbarLayout.wiredColor),
+            (cpuSnapshot.idlePercent, StatusbarLayout.memoryPressureTrackColor)
         ]
 
         var startAngle: CGFloat = 90.0
@@ -1477,7 +1477,7 @@ fileprivate class StatusbarView: NSView {
                                        attributes: [NSAttributedString.Key: NSObject]) {
         let measuredWidth = (text as NSString).size(withAttributes: attributes).width
         NSAttributedString(string: text, attributes: attributes).draw(
-            at: NSPoint(x: x + max(0, width - measuredWidth), y: y)
+            at: NSPoint(x: x, y: y)  // 现在是左对齐，右对齐为 at: NSPoint(x: x + max(0, width - measuredWidth), y: y)
         )
     }
 
